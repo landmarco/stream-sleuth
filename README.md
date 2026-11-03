@@ -65,8 +65,14 @@ launchctl unload ~/Library/LaunchAgents/com.wxdu.stream-sleuth.plist
 ## Config
 
 All via environment (see `.env.example`): stream URL, API URL, shared secret,
-poll interval, capture length. The tool posts a track only when it _changes_, so
-the DB stays a clean log of distinct songs rather than a duplicate every cycle.
+poll interval, capture length, recognizer engine. The tool posts a track only
+when it _changes_, so the DB stays a clean log of distinct songs rather than a
+duplicate every cycle.
+
+`WXDU_RECOGNIZER` selects `shazamio` (default), `songrec`, or `both`. The `both`
+mode runs the two engines sequentially on the same capture and tags each row with
+a `source`; the database/API changes and comparison queries are in
+[`docs/songrec.md`](docs/songrec.md).
 
 ## Notes
 

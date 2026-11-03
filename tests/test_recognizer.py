@@ -1,0 +1,170 @@
+"""Unit tests for recognizer.py's engine switching and SongRec parsing.
+
+These do not hit the network or run ffmpeg: capture, shazamio, and the songrec
+subprocess are patched. The integration path (real audio, real servers) is
+exercised by running the recognizer by hand.
+"""
+
+import json
+from subprocess import CompletedProcess
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+pytest.importorskip("shazamio")
+
+import recognizer
+
+
+SHAZAM_RESPONSE = {
+    "track": {
+        "title": "Hunter",
+        "subtitle": "Björk",
+        "sections": [
+            {
+                "metadata": [
+                    {"title": "Album", "text": "Homogenic"},
+                    {"title": "Label", "text": "One Little Indian"},
+                ]
+            }
+        ],
+    }
+}
+
+
+@pytest.fixture(autouse=True)
+def fixed_songrec_cmd(monkeypatch):
+    monkeypatch.setattr(
+        recognizer, "SONGREC_CMD", "songrec audio-file-to-recognized-song"
+    )
+
+
+def test_parse_extracts_artist_song_album_label():
+    result = recognizer.parse(SHAZAM_RESPONSE)
+    assert result == {
+        "artist": "Björk",
+        "song": "Hunter",
+        "album": "Homogenic",
+        "label": "One Little Indian",
+    }
+
+
+def test_parse_returns_none_without_track():
+    assert recognizer.parse({}) is None
+    assert recognizer.parse(None) is None
+    assert recognizer.parse({"track": {}}) is None
+
+
+def test_run_songrec_parses_stdout_json():
+    completed = CompletedProcess(
+        args=["songrec"],
+        returncode=0,
+        stdout=json.dumps(SHAZAM_RESPONSE),
+        stderr="",
+    )
+    with patch.object(recognizer.subprocess, "run", return_value=completed) as run:
+        result = recognizer.run_songrec("/tmp/clip.wav")
+    assert result == SHAZAM_RESPONSE
+    cmd = run.call_args.args[0]
+    assert cmd[-1] == "/tmp/clip.wav"
+    assert cmd[:-1] == recognizer.shlex.split(recognizer.SONGREC_CMD)
+
+
+def test_run_songrec_supports_path_placeholder(monkeypatch):
+    monkeypatch.setattr(recognizer, "SONGREC_CMD", "songrec @@ {path} @@")
+    completed = CompletedProcess(
+        args=["songrec"],
+        returncode=0,
+        stdout=json.dumps(SHAZAM_RESPONSE),
+        stderr="",
+    )
+    with patch.object(recognizer.subprocess, "run", return_value=completed) as run:
+        result = recognizer.run_songrec("/tmp/clip.wav")
+    assert result == SHAZAM_RESPONSE
+    assert run.call_args.args[0] == ["songrec", "@@", "/tmp/clip.wav", "@@"]
+
+
+def test_run_songrec_no_match_returns_none():
+    completed = CompletedProcess(
+        args=["songrec"], returncode=1, stdout="", stderr="no match"
+    )
+    with patch.object(recognizer.subprocess, "run", return_value=completed):
+        assert recognizer.run_songrec("/tmp/clip.wav") is None
+
+
+def test_run_songrec_rejects_non_json():
+    completed = CompletedProcess(
+        args=["songrec"], returncode=0, stdout="not json", stderr=""
+    )
+    with patch.object(recognizer.subprocess, "run", return_value=completed):
+        with pytest.raises(RuntimeError, match="not JSON"):
+            recognizer.run_songrec("/tmp/clip.wav")
+
+
+def test_check_songrec_exits_when_missing(monkeypatch, capsys):
+    monkeypatch.setattr(recognizer.shutil, "which", lambda _: None)
+    with pytest.raises(SystemExit):
+        recognizer.check_songrec()
+    assert "songrec command not found" in capsys.readouterr().err
+
+
+def test_check_songrec_exits_when_empty(monkeypatch, capsys):
+    monkeypatch.setattr(recognizer, "SONGREC_CMD", "   ")
+    with pytest.raises(SystemExit):
+        recognizer.check_songrec()
+    assert "WXDU_SONGREC_CMD is empty" in capsys.readouterr().err
+
+
+def test_identify_once_shazamio_only():
+    with (
+        patch.object(recognizer, "capture"),
+        patch.object(
+            recognizer, "_recognize", new=AsyncMock(return_value=SHAZAM_RESPONSE)
+        ),
+        patch.object(recognizer, "run_songrec") as songrec,
+    ):
+        results = recognizer.identify_once(6, engine="shazamio")
+    assert results == {"shazamio": recognizer.parse(SHAZAM_RESPONSE)}
+    songrec.assert_not_called()
+
+
+def test_identify_once_songrec_only():
+    with (
+        patch.object(recognizer, "capture"),
+        patch.object(recognizer, "_recognize") as shazam,
+        patch.object(recognizer, "run_songrec", return_value=SHAZAM_RESPONSE),
+    ):
+        results = recognizer.identify_once(6, engine="songrec")
+    assert results == {"songrec": recognizer.parse(SHAZAM_RESPONSE)}
+    shazam.assert_not_called()
+
+
+def test_identify_once_both_uses_delay_and_keeps_both_results():
+    with (
+        patch.object(recognizer, "capture"),
+        patch.object(
+            recognizer, "_recognize", new=AsyncMock(return_value=SHAZAM_RESPONSE)
+        ),
+        patch.object(recognizer, "run_songrec", return_value=SHAZAM_RESPONSE),
+        patch.object(recognizer.time, "sleep") as sleep,
+    ):
+        results = recognizer.identify_once(6, engine="both")
+    assert results == {
+        "shazamio": recognizer.parse(SHAZAM_RESPONSE),
+        "songrec": recognizer.parse(SHAZAM_RESPONSE),
+    }
+    sleep.assert_called_once_with(recognizer.BOTH_DELAY)
+
+
+def test_identify_once_both_songrec_failure_keeps_shazamio():
+    with (
+        patch.object(recognizer, "capture"),
+        patch.object(
+            recognizer, "_recognize", new=AsyncMock(return_value=SHAZAM_RESPONSE)
+        ),
+        patch.object(recognizer, "run_songrec", side_effect=RuntimeError("boom")),
+        patch.object(recognizer.time, "sleep"),
+    ):
+        results = recognizer.identify_once(6, engine="both")
+    assert results["shazamio"] == recognizer.parse(SHAZAM_RESPONSE)
+    assert results["songrec_error"] == "boom"
