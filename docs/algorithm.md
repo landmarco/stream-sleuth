@@ -238,14 +238,21 @@ same SQLite table, keyed differently), so pick it before the big ingest.
 
 - A. Wang, _An Industrial-Strength Audio Search Algorithm_, ISMIR 2003 -
   pair hashing, offset voting, the entire matching architecture.
-- A. Sonnleitner, G. Widmer, _Quad-Based Audio Fingerprinting_, TASLP 2016
-  - ratio/fraction quads, pitch and tempo invariance.
-- J. Chang et al., _Contrastive Learning of Musical Representations for
-  Audio Fingerprinting_, ICASSP 2021 - the Phase 2 plan
-  (`docs/phase2-neural.md`).
-- Open-source references surveyed: dejavu (Wang implementation),
-  soundfingerprinting (.NET), chromaprint (web-service matching),
-  audfprint, musig.
+  (<https://www.ee.columbia.edu/~dpwe/papers/Wang03-shazam.pdf>)
+- A. Sonnleitner, G. Widmer, _Robust Quad-Based Audio Fingerprinting_,
+  IEEE/ACM TASLP 23(12), 2015/2016 - ratio/fraction quads, pitch and
+  tempo invariance.
+  (<https://doi.org/10.1109/TASLP.2015.2509248>)
+- S. Chang et al., _Neural Audio Fingerprint for High-specific Audio
+  Retrieval based on Contrastive Learning_, ICASSP 2021 - the Phase 2
+  plan (`docs/phase2-neural.md`).
+  (<https://arxiv.org/abs/2010.11910>, official code and datasets:
+  <https://github.com/mimbres/neural-audio-fp>)
+- Open-source references surveyed: [dejavu](https://github.com/worldveil/dejavu)
+  (Wang implementation), [soundfingerprinting](https://github.com/AddictedCS/soundfingerprinting)
+  (.NET), [chromaprint](https://github.com/acoustid/chromaprint)
+  (web-service matching), [audfprint](https://github.com/dpwe/audfprint),
+  [musig](https://github.com/sfluor/musig).
 - The gpt-6.1-sol design review informed the storage layer: PG
   partitioning strategy, COPY batching, per-track transactional ingest,
   and the recommendation to keep ingest and the DJ webUI workloads

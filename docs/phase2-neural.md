@@ -37,6 +37,85 @@ Key properties:
 - Matching = maximum inner product search over the segment embedding table
   with a fine-grained verification step.
 
+## Training data and compute (from the paper)
+
+The ICASSP recipe is deliberately small. The authors' main result trains
+on **10,000 songs, 30 s clips each (~83 h of audio)** - a subset of FMA
+medium - and the released reproduction kit (mimbres/neural-audio-fp)
+packages that as an 11 GB "mini" dataset (443 GB full). Hyperparameters
+from the paper:
+
+- encoder: convolutional (ResNet-lineage) with 1024-dim hidden state,
+  fingerprint dims 64 or 128, input mel-spectrogram band 300-4000 Hz,
+  segments {1 s window, 0.5 s hop} or {2 s, 1 s}
+- batch size 120 / 320 / 640 (larger = better; 11 GB VRAM takes 320,
+  24 GB takes 640, 32+ GB can take 1280); 100 epochs, learning rate
+  1e-4 x N/640 with cosine decay to 1e-7, temperature tau = 0.05
+- contrastive positives = random offsets of the same track with noise and
+  room/microphone impulse-response distortions; negatives = everything
+  else in the batch
+- **compute: ~30 h on a single NVIDIA RTX 6000 (24 GB)**: that is the
+  entire main training run from scratch
+
+Implications for us:
+
+- The ~83 h recipe is the floor to reproduce the paper's numbers; more
+  data makes recall better but is not required to get a working model.
+  WXDU has 300-400k tracks - either fine-tune the released checkpoint on
+  a library subset, or randomly sample ~10-30k tracks for a scratch run.
+- Storage and search are the real scale problem, not training: 100-200M
+  embeddings need a compressed Faiss/pgvector index (see Plan step 4).
+
+### Can a Mac Studio train it?
+
+Roughly yes, with two conditions:
+
+- **Software**: the released code is TensorFlow 2.2-2.5 (2021) and the
+  tensorflow-metal fork is stale; the practical path on Apple silicon is
+  the PyTorch port (Plan step 2b) trained on the MPS backend.
+- **Speed**: the conv encoder is MPS-friendly. A Mac Studio (M2
+  Ultra / M4-class, 64-192 GB unified memory) is ~2-4x slower per step
+  than a 4090 but has effectively unbounded batch capacity (640+ easily).
+  Expect the paper's 30 RTX-6000-hours in roughly 1-3 days of wall clock
+  - fine for a one-off training or fine-tuning run; not the box for
+    repeated 443 GB-scale experiments (weeks) or fast iteration curves.
+- Faiss search runs CPU-side regardless (no GPU in the Mac Studio
+  path); that is fine - at this scale search is SSD/RAM-bound anyway,
+  and the index build is a maintenance-window job per the ops notes.
+
+So: for a fine-tune or paper-scale run, yes. For an iteration treadmill
+or the full-scale corpus, rent a GPU box (a 24 GB card reproduces the
+paper config at batch 640).
+
+## Runtime cost after training
+
+Training is the expensive half; inference is not. A trained model is a
+few-dozen-MB conv encoder, and a live query is two cheap steps:
+
+1. **Embed the query**: one forward pass of the encoder over a short
+   segment (the paper's 1-2 s windows). Order of tens of milliseconds of
+   CPU per segment; the authors' own demo ran embed + search inside a
+   browser. The WXDU live poll (~5 s of audio every ~25 s) costs on the
+   order of 100-200 ms of CPU per cycle - nothing near real-time load.
+2. **Nearest-neighbor lookup**: the query embedding is matched against
+   the precomputed index of library embeddings (Faiss or pgvector, per
+   Plan step 4) with a million-scale index targeted at p99 < 50 ms. If
+   pgvector wins the benchmark, this is literally a SQL lookup; either
+   way it does not touch the Phase-1 fingerprint hash tables.
+3. **Verification** on the top candidate: the existing toleranced
+   peak-alignment pass applied to the decoded audio region near the
+   candidate offset - already built, cheap.
+
+Two moments do need real (but not real-time) compute after training:
+
+- **Index builds**: HNSW/IVF construction compares vectors globally, so
+  each library batch rebuild is a maintenance-window job (the consultant
+  review's point about never starving the DJ webUI applies here).
+- **Fine-tuning**: when the library's recording quirks drift (new
+  mics/rooms for DJ mixes, etc.), re-embedding the affected tracks and
+  optionally fine-tuning the model is a batch job, not a service
+  operation.
+
 ## Plan
 
 1. **Corpus access (blocking, separate effort)**: get the ~3 TB WXDU library
@@ -85,3 +164,21 @@ Key properties:
 - [ ] Score-orientation: verification alignment could also disambiguate
       near-offset ties (the vote-gap gate was removed once verification
       became the gate)
+
+## References
+
+- Chang, Lee, Park, Lim, Lee, Ko, Han. _Neural Audio Fingerprint for
+  High-specific Audio Retrieval based on Contrastive Learning_. ICASSP 2021. arXiv:2010.11910.
+  - abstract/paper: <https://arxiv.org/abs/2010.11910>
+  - official code + released datasets (MIT, TF 2.2-2.5):
+    <https://github.com/mimbres/neural-audio-fp>
+  - PyTorch reimplementation (drifted from the official recipe, useful
+    as a port reference): <https://github.com/stdio2016/pfann>
+- Wang, _An Industrial-Strength Audio Search Algorithm_, ISMIR 2003
+  (Phase 1 pair hashing):
+  <https://www.ee.columbia.edu/~dpwe/papers/Wang03-shazam.pdf>
+- Sonnleitner & Widmer, _Robust Quad-Based Audio Fingerprinting_, TASLP
+  2015/2016 (Phase 1 quad mode):
+  <https://doi.org/10.1109/TASLP.2015.2509248>
+- Phase 1 design record with the full signal chain and storage layout:
+  [`docs/algorithm.md`](algorithm.md)
