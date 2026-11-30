@@ -157,7 +157,14 @@ def run_songrec(path):
             stdin=subprocess.DEVNULL,
         )
     except FileNotFoundError as e:
-        raise RuntimeError(f"songrec command not found: {cmd[0]}") from e
+        # The file was resolved above, so it exists. A FileNotFoundError here
+        # means the kernel could not find the interpreter named in its shebang
+        # -- the classic symptom of a venv that was moved after creation.
+        raise RuntimeError(
+            f"{cmd[0]} exists but cannot be executed: its shebang interpreter "
+            f"is missing. Recreate the venv or reinstall SongRec "
+            f"(see docs/songrec.md)."
+        ) from e
     except subprocess.TimeoutExpired as e:
         raise RuntimeError("songrec timed out after 45s") from e
 
@@ -174,20 +181,51 @@ def run_songrec(path):
 
 
 def check_songrec():
-    """Fail early with a clear message when songrec isn't installed."""
+    """Fail early with a clear message when songrec can't actually run.
+
+    Existence is not enough: a venv that was moved after creation leaves its
+    console scripts with a shebang pointing at a path that no longer exists, so
+    the file stats fine but cannot be executed. Run it once so that failure
+    surfaces at startup instead of once per cycle.
+    """
     parts = shlex.split(SONGREC_CMD)
     if not parts:
         print("WXDU_SONGREC_CMD is empty; set it or unset WXDU_RECOGNIZER.",
               file=sys.stderr)
         sys.exit(1)
-    if resolve_songrec_binary(parts[0]):
-        return
-    print(
-        f"songrec command not found: {parts[0]!r}. Install SongRec or set "
-        f"WXDU_SONGREC_CMD to the full command (see docs/songrec.md).",
-        file=sys.stderr,
-    )
-    sys.exit(1)
+    binary = resolve_songrec_binary(parts[0])
+    if binary is None:
+        print(
+            f"songrec command not found: {parts[0]!r}. Install SongRec or set "
+            f"WXDU_SONGREC_CMD to the full command (see docs/songrec.md).",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    try:
+        subprocess.run(
+            [binary, "--help"],
+            capture_output=True,
+            timeout=15,
+            stdin=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        print(
+            f"{binary} exists but cannot be executed: its shebang interpreter "
+            f"is missing. Recreate the venv or reinstall SongRec "
+            f"(see docs/songrec.md).",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    except subprocess.TimeoutExpired:
+        print(
+            f"{binary} did not respond to --help within 15s; check that it "
+            f"starts correctly.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    except OSError as e:
+        print(f"{binary} could not be executed: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 def post(track, source="shazamio"):

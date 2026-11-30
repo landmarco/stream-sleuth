@@ -42,14 +42,19 @@ git clone --depth 1 https://github.com/marin-m/SongRec.git ~/SongRec
 cd ~/codetools/stream-sleuth
 ./venv/bin/pip freeze > /tmp/venv-before.txt   # in case something was installed by hand
 
-python3.14 -m venv venv-new
-./venv-new/bin/pip install -r requirements.txt
+# stop the service so nothing is using the old venv
+launchctl unload ~/Library/LaunchAgents/com.wxdu.stream-sleuth.plist
+mv venv venv-old
+
+# create the venv at its FINAL path -- do not build it elsewhere and move it
+python3.14 -m venv venv
+./venv/bin/pip install -r requirements.txt
 
 # install SongRec into the same venv
-./venv-new/bin/pip install ~/SongRec/python-version
+./venv/bin/pip install ~/SongRec/python-version
 
 # sanity check
-./venv-new/bin/songrec-audio-file-to-recognized-song --help
+./venv/bin/songrec-audio-file-to-recognized-song --help
 ```
 
 If the `pip install ~/SongRec/python-version` step fails with `Invalid
@@ -57,20 +62,23 @@ requirement ... Expected package name at the start of dependency specifier`,
 the clone did not happen (or went somewhere else) and pip is reading a path that
 does not exist. Check with `ls ~/SongRec/python-version`.
 
-Then swap it in and restart the service:
+Then restart the service:
 
 ```bash
-mv venv venv-old && mv venv-new venv
-# the launchd plist runs venv/bin/python, so its path does not change
-launchctl kickstart -k gui/$(id -u)/com.wxdu.stream-sleuth
+launchctl load ~/Library/LaunchAgents/com.wxdu.stream-sleuth.plist
 ```
 
 Keep `venv-old` until you've watched a few cycles, then delete it. If the
 service is not running under launchd, just stop it and start it again.
 
-Building the venv in place (`rm -rf venv`) works too, but leaves the service
-with no interpreter between the delete and the install. The `venv-new` swap
-avoids that window.
+**Do not build the venv at one path and move it.** A venv's console scripts
+(such as `songrec-audio-file-to-recognized-song`) have the interpreter's
+absolute path baked into their shebang at creation time. Moving the directory
+leaves those shebangs pointing at the old location, so `python` still works
+(its symlink is absolute and `pyvenv.cfg` records the base interpreter) but the
+scripts fail with `bad interpreter: ... No such file or directory`. The
+recognizer's startup check catches this and refuses to run; if you hit it,
+recreate the venv at its final path or reinstall SongRec.
 
 > **Why not the Rust build?** It is upstream's primary implementation, but macOS
 > is not officially supported and even a CLI-only build needs glib, libsoup3 and

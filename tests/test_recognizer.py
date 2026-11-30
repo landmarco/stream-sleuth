@@ -159,6 +159,53 @@ def test_check_songrec_exits_when_empty(monkeypatch, capsys):
     assert "WXDU_SONGREC_CMD is empty" in capsys.readouterr().err
 
 
+def test_check_songrec_passes_when_command_runs(monkeypatch):
+    """Existence plus a successful launch is enough; the exit code is ignored."""
+    monkeypatch.setattr(recognizer, "resolve_songrec_binary", lambda _: "/x/songrec")
+    monkeypatch.setattr(
+        recognizer.subprocess,
+        "run",
+        lambda *a, **k: CompletedProcess(args=[], returncode=0),
+    )
+    recognizer.check_songrec()  # must not raise SystemExit
+
+
+def test_check_songrec_exits_when_execution_fails(monkeypatch, capsys):
+    """A moved venv leaves a shebang pointing at a missing interpreter."""
+    monkeypatch.setattr(recognizer, "resolve_songrec_binary", lambda _: "/x/songrec")
+
+    def broken(*a, **k):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(recognizer.subprocess, "run", broken)
+    with pytest.raises(SystemExit):
+        recognizer.check_songrec()
+    assert "shebang interpreter" in capsys.readouterr().err
+
+
+def test_check_songrec_exits_when_execution_times_out(monkeypatch, capsys):
+    monkeypatch.setattr(recognizer, "resolve_songrec_binary", lambda _: "/x/songrec")
+
+    def hung(*a, **k):
+        raise recognizer.subprocess.TimeoutExpired(cmd="songrec", timeout=15)
+
+    monkeypatch.setattr(recognizer.subprocess, "run", hung)
+    with pytest.raises(SystemExit):
+        recognizer.check_songrec()
+    assert "did not respond" in capsys.readouterr().err
+
+
+def test_run_songrec_reports_broken_shebang(songrec_found, monkeypatch):
+    """Same moved-venv failure, seen from the run path rather than the check."""
+
+    def broken(*a, **k):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(recognizer.subprocess, "run", broken)
+    with pytest.raises(RuntimeError, match="shebang interpreter"):
+        recognizer.run_songrec("/tmp/clip.wav")
+
+
 def test_identify_once_shazamio_only():
     with (
         patch.object(recognizer, "capture"),
