@@ -65,8 +65,12 @@ Test it by hand on a short clip before switching the service:
 ~/songrec-venv/bin/songrec-audio-file-to-recognized-song /path/to/clip.wav
 ```
 
-It prints the raw Shazam JSON on stdout. A no-match run usually prints nothing
-and exits non-zero; `recognizer.py` treats that as "no match", not an error.
+It prints the raw Shazam JSON on stdout. A no-match run prints a JSON string
+such as `"(Not enough data)"` rather than an object; `recognizer.py` treats that
+as "no match", not an error. It also retries with more audio inside a single
+invocation, so on a long clip it can make more than one Shazam request — our
+captures are 6-12 seconds and its internal cap is 12, so in practice it is one
+request per call.
 
 ## Configure the recognizer
 
