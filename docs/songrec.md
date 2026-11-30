@@ -36,6 +36,9 @@ patched and no absolute path in the config.
 # Homebrew Python 3.14 (skip if you already have python3.14)
 brew install python@3.14
 
+# get the SongRec source once (the install below reads this directory)
+git clone --depth 1 https://github.com/marin-m/SongRec.git ~/SongRec
+
 cd ~/codetools/stream-sleuth
 ./venv/bin/pip freeze > /tmp/venv-before.txt   # in case something was installed by hand
 
@@ -48,6 +51,11 @@ python3.14 -m venv venv-new
 # sanity check
 ./venv-new/bin/songrec-audio-file-to-recognized-song --help
 ```
+
+If the `pip install ~/SongRec/python-version` step fails with `Invalid
+requirement ... Expected package name at the start of dependency specifier`,
+the clone did not happen (or went somewhere else) and pip is reading a path that
+does not exist. Check with `ls ~/SongRec/python-version`.
 
 Then swap it in and restart the service:
 
