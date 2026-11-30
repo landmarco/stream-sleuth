@@ -24,27 +24,59 @@ on macOS: pure Python, command-line only, no GUI libraries. It needs Python 3.14
 and a few pip packages; its file-recognition path imports only pydub, numpy and
 requests, so it needs no PortAudio and no GUI toolkit.
 
+### Upgrade the recognizer's venv to 3.14
+
+Install SongRec into the recognizer's **own** venv rather than a second one. The
+whole stack supports 3.14 (verified: `requirements.txt` installs cleanly,
+shazamio's compiled core ships an `abi3` wheel so nothing builds from source,
+and the test suite passes on 3.14). One interpreter means one venv to keep
+patched and no absolute path in the config.
+
 ```bash
 # Homebrew Python 3.14 (skip if you already have python3.14)
 brew install python@3.14
 
-git clone https://github.com/marin-m/SongRec.git ~/SongRec
-python3.14 -m venv ~/songrec-venv
-~/songrec-venv/bin/pip install ~/SongRec/python-version
+cd ~/codetools/stream-sleuth
+./venv/bin/pip freeze > /tmp/venv-before.txt   # in case something was installed by hand
 
-# sanity check the command exists
-~/songrec-venv/bin/songrec-audio-file-to-recognized-song --help
+python3.14 -m venv venv-new
+./venv-new/bin/pip install -r requirements.txt
+
+# install SongRec into the same venv
+./venv-new/bin/pip install ~/SongRec/python-version
+
+# sanity check
+./venv-new/bin/songrec-audio-file-to-recognized-song --help
 ```
 
-Use a dedicated venv so SongRec's `numpy` requirement cannot disturb the
-recognizer's own venv.
+Then swap it in and restart the service:
+
+```bash
+mv venv venv-old && mv venv-new venv
+# the launchd plist runs venv/bin/python, so its path does not change
+launchctl kickstart -k gui/$(id -u)/com.wxdu.stream-sleuth
+```
+
+Keep `venv-old` until you've watched a few cycles, then delete it. If the
+service is not running under launchd, just stop it and start it again.
+
+Building the venv in place (`rm -rf venv`) works too, but leaves the service
+with no interpreter between the delete and the install. The `venv-new` swap
+avoids that window.
+
+> **Why not the Rust build?** It is upstream's primary implementation, but macOS
+> is not officially supported and even a CLI-only build needs glib, libsoup3 and
+> gettext from Homebrew, plus GTK/libadwaita and possibly XQuartz for the GUI.
+> Not worth it for a comparison tool. The Python version speaks the same Shazam
+> protocol and fingerprinting, just slower per call — irrelevant here because we
+> send one 6-12 second clip every 23 seconds.
 
 > The Rust build is the upstream primary implementation, but macOS is not
-officially supported and even a CLI-only build needs glib, libsoup3 and gettext
-from Homebrew (plus GTK4/libadwaita/blueprint-compiler and possibly XQuartz for
-the GUI). Not worth it for a comparison tool. The Python version is the same
-Shazam protocol and fingerprinting, just slower per call — irrelevant here
-because we send one 6-12 second clip every 23 seconds.
+> officially supported and even a CLI-only build needs glib, libsoup3 and gettext
+> from Homebrew (plus GTK4/libadwaita/blueprint-compiler and possibly XQuartz for
+> the GUI). Not worth it for a comparison tool. The Python version is the same
+> Shazam protocol and fingerprinting, just slower per call — irrelevant here
+> because we send one 6-12 second clip every 23 seconds.
 
 ## Point the recognizer at it
 
@@ -53,24 +85,29 @@ The command name differs from the Rust binary's: the Python package installs
 That is upstream's packaging choice, not a second code path — the recognizer just
 runs whatever `WXDU_SONGREC_CMD` says.
 
-Because the script lives in a venv, give its absolute path:
+With SongRec in the recognizer's venv, **no configuration is needed**. The
+default command name is resolved next to the running interpreter as well as on
+`PATH`, so `venv/bin/songrec-audio-file-to-recognized-song` is found even though
+launchd does not put `venv/bin` on `PATH`. Set `WXDU_SONGREC_CMD` only if you
+installed SongRec somewhere else:
 
 ```bash
-WXDU_SONGREC_CMD="/Users/<you>/songrec-venv/bin/songrec-audio-file-to-recognized-song"
+WXDU_SONGREC_CMD="/Users/<you>/somewhere/songrec-audio-file-to-recognized-song"
 ```
 
 Test it by hand on a short clip before switching the service:
 
 ```bash
-~/songrec-venv/bin/songrec-audio-file-to-recognized-song /path/to/clip.wav
+./venv/bin/songrec-audio-file-to-recognized-song /path/to/clip.wav
 ```
 
-It prints the raw Shazam JSON on stdout. A no-match run prints a JSON string
-such as `"(Not enough data)"` rather than an object; `recognizer.py` treats that
-as "no match", not an error. It also retries with more audio inside a single
-invocation, so on a long clip it can make more than one Shazam request — our
-captures are 6-12 seconds and its internal cap is 12, so in practice it is one
-request per call.
+It prints the raw Shazam JSON on stdout. A no-match run prints an object with an
+empty `matches` list (`{"matches": [], ...}`), or the string `"(Not enough
+data)"` when the clip is too short to fingerprint; `recognizer.py` treats either
+as "no match", not an error. Note that it retries with more audio inside a single
+invocation, so a long clip can make several Shazam requests — our captures are
+6-12 seconds and its internal cap is 12, so in practice it is one request per
+call.
 
 ## Configure the recognizer
 
@@ -78,9 +115,11 @@ Add these to `.env` (or the launchd plist):
 
 ```bash
 WXDU_RECOGNIZER=both
-WXDU_SONGREC_CMD="/Users/<you>/songrec-venv/bin/songrec-audio-file-to-recognized-song"
 WXDU_BOTH_DELAY=2
 ```
+
+`WXDU_SONGREC_CMD` is only needed if the command is not in the recognizer's venv
+(see above).
 
 If you run the service under launchd, `.env` is only read by `run.sh`; the plist
 runs `recognizer.py` directly. Put these keys in the plist's
@@ -227,14 +266,18 @@ The order matters, because each step starts naming the `source` column:
 3. **Adrenalin** — deploy the identify endpoint, `merge.php`, `identify.js` and
    the CSS. The old recognizer keeps working throughout; its rows just get
    `source='shazamio'`.
-4. **stream-sleuth** — deploy the recognizer, then set `WXDU_RECOGNIZER=both`
-   (or `songrec`) and restart the service.
+4. **stream-sleuth** — deploy the recognizer, upgrade its venv to 3.14 and
+   install SongRec into it (see [Install SongRec](#install-songrec-macos)), then
+   set `WXDU_RECOGNIZER=both` (or `songrec`) and restart the service.
 
 Steps 1-3 are invisible to DJs until step 4: with only shazamio posting, the
-merge sees one row per song and every badge reads `shazamio`.
+merge sees one row per song and every badge reads `shazamio`. Step 4's venv
+upgrade is safe to do before the engine switch — with `WXDU_RECOGNIZER` left at
+`shazamio`, the 3.14 venv behaves exactly like the old one.
 
 ## Rollback
 
 Set `WXDU_RECOGNIZER=shazamio` (or remove the variable) and restart the service.
 New rows keep `source='shazamio'`; the column and index can stay. The API change
-is backward compatible.
+is backward compatible. If the 3.14 venv itself misbehaves, swap `venv-old` back
+in (see the install section) and restart — the recognizer's code is unchanged.

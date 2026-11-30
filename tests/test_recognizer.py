@@ -15,7 +15,6 @@ pytest.importorskip("shazamio")
 
 import recognizer
 
-
 SHAZAM_RESPONSE = {
     "track": {
         "title": "Hunter",
@@ -39,6 +38,16 @@ def fixed_songrec_cmd(monkeypatch):
     )
 
 
+@pytest.fixture
+def songrec_found(monkeypatch):
+    """Pretend the configured command resolves to itself.
+
+    Resolution is tested separately; this keeps the run_songrec tests focused on
+    argv building and JSON parsing.
+    """
+    monkeypatch.setattr(recognizer, "resolve_songrec_binary", lambda name: name)
+
+
 def test_parse_extracts_artist_song_album_label():
     result = recognizer.parse(SHAZAM_RESPONSE)
     assert result == {
@@ -55,7 +64,7 @@ def test_parse_returns_none_without_track():
     assert recognizer.parse({"track": {}}) is None
 
 
-def test_run_songrec_parses_stdout_json():
+def test_run_songrec_parses_stdout_json(songrec_found):
     completed = CompletedProcess(
         args=["songrec"],
         returncode=0,
@@ -70,7 +79,7 @@ def test_run_songrec_parses_stdout_json():
     assert cmd[:-1] == recognizer.shlex.split(recognizer.SONGREC_CMD)
 
 
-def test_run_songrec_supports_path_placeholder(monkeypatch):
+def test_run_songrec_supports_path_placeholder(monkeypatch, songrec_found):
     monkeypatch.setattr(recognizer, "SONGREC_CMD", "songrec @@ {path} @@")
     completed = CompletedProcess(
         args=["songrec"],
@@ -84,7 +93,7 @@ def test_run_songrec_supports_path_placeholder(monkeypatch):
     assert run.call_args.args[0] == ["songrec", "@@", "/tmp/clip.wav", "@@"]
 
 
-def test_run_songrec_no_match_returns_none():
+def test_run_songrec_no_match_returns_none(songrec_found):
     completed = CompletedProcess(
         args=["songrec"], returncode=1, stdout="", stderr="no match"
     )
@@ -92,7 +101,7 @@ def test_run_songrec_no_match_returns_none():
         assert recognizer.run_songrec("/tmp/clip.wav") is None
 
 
-def test_run_songrec_rejects_non_json():
+def test_run_songrec_rejects_non_json(songrec_found):
     completed = CompletedProcess(
         args=["songrec"], returncode=0, stdout="not json", stderr=""
     )
@@ -101,8 +110,43 @@ def test_run_songrec_rejects_non_json():
             recognizer.run_songrec("/tmp/clip.wav")
 
 
-def test_check_songrec_exits_when_missing(monkeypatch, capsys):
+def test_run_songrec_raises_when_binary_missing(monkeypatch):
+    monkeypatch.setattr(recognizer, "resolve_songrec_binary", lambda name: None)
+    with pytest.raises(RuntimeError, match="songrec command not found"):
+        recognizer.run_songrec("/tmp/clip.wav")
+
+
+def test_resolve_songrec_binary_absolute_path(tmp_path):
+    exe = tmp_path / "songrec"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    assert recognizer.resolve_songrec_binary(str(exe)) == str(exe)
+    assert recognizer.resolve_songrec_binary(str(tmp_path / "nope")) is None
+
+
+def test_resolve_songrec_binary_from_path(monkeypatch):
+    monkeypatch.setattr(recognizer.shutil, "which", lambda _: "/opt/bin/songrec")
+    assert recognizer.resolve_songrec_binary("songrec") == "/opt/bin/songrec"
+
+
+def test_resolve_songrec_binary_from_interpreter_dir(monkeypatch, tmp_path):
+    """Same-venv installs: the script sits next to python, not on PATH."""
     monkeypatch.setattr(recognizer.shutil, "which", lambda _: None)
+    monkeypatch.setattr(recognizer.sys, "executable", str(tmp_path / "python"))
+    exe = tmp_path / "songrec-audio-file-to-recognized-song"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    assert recognizer.resolve_songrec_binary(exe.name) == str(exe)
+
+
+def test_resolve_songrec_binary_missing(monkeypatch, tmp_path):
+    monkeypatch.setattr(recognizer.shutil, "which", lambda _: None)
+    monkeypatch.setattr(recognizer.sys, "executable", str(tmp_path / "python"))
+    assert recognizer.resolve_songrec_binary("songrec") is None
+
+
+def test_check_songrec_exits_when_missing(monkeypatch, capsys):
+    monkeypatch.setattr(recognizer, "resolve_songrec_binary", lambda _: None)
     with pytest.raises(SystemExit):
         recognizer.check_songrec()
     assert "songrec command not found" in capsys.readouterr().err

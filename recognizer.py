@@ -104,6 +104,28 @@ def parse(out):
     return result
 
 
+def resolve_songrec_binary(name):
+    """Return a runnable path for `name`, or None if it can't be found.
+
+    Checks PATH first, then the directory of the interpreter running this
+    script. That second lookup matters when songrec is installed into the same
+    venv as the recognizer: the launchd job runs `venv/bin/python recognizer.py`
+    and does not put `venv/bin` on PATH, so a bare `songrec-...` name would
+    otherwise be invisible even though the script sits right next to python.
+    """
+    if not name:
+        return None
+    if os.sep in name:
+        return name if os.access(name, os.X_OK) else None
+    found = shutil.which(name)
+    if found:
+        return found
+    neighbour = os.path.join(os.path.dirname(sys.executable), name)
+    if os.path.isfile(neighbour) and os.access(neighbour, os.X_OK):
+        return neighbour
+    return None
+
+
 def run_songrec(path):
     """Run the songrec CLI on `path` and return its raw Shazam JSON response.
 
@@ -118,6 +140,10 @@ def run_songrec(path):
     parts = shlex.split(SONGREC_CMD)
     if not parts:
         raise RuntimeError("WXDU_SONGREC_CMD is empty")
+    binary = resolve_songrec_binary(parts[0])
+    if binary is None:
+        raise RuntimeError(f"songrec command not found: {parts[0]}")
+    parts[0] = binary
     if "{path}" in SONGREC_CMD:
         cmd = [part.replace("{path}", path) for part in parts]
     else:
@@ -154,11 +180,10 @@ def check_songrec():
         print("WXDU_SONGREC_CMD is empty; set it or unset WXDU_RECOGNIZER.",
               file=sys.stderr)
         sys.exit(1)
-    binary = parts[0]
-    if shutil.which(binary):
+    if resolve_songrec_binary(parts[0]):
         return
     print(
-        f"songrec command not found: {binary!r}. Install SongRec or set "
+        f"songrec command not found: {parts[0]!r}. Install SongRec or set "
         f"WXDU_SONGREC_CMD to the full command (see docs/songrec.md).",
         file=sys.stderr,
     )
