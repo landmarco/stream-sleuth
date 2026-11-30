@@ -8,7 +8,7 @@ Runs on the WXDU iMac (modern macOS). Every ~25s it samples a few seconds of the
 stream, recognizes the track with [`shazamio`](https://github.com/shazamio/ShazamIO),
 and — when the song changes — POSTs it to the wxdu API, which stores it in
 `plmanager.shazamplaying`. Adrenalin's playlist entry page reads the 5 most
-recent rows and renders them as soft-blue buttons.
+recent captures and renders them as soft-blue buttons.
 
 ```
 recognizer.py  ──HTTPS POST /api/shazam (X-Ingest-Secret)──▶  wxdu API  ──▶  MySQL
@@ -26,6 +26,8 @@ brew install ffmpeg
 python3 -m venv venv
 ./venv/bin/pip install --upgrade pip
 ./venv/bin/pip install -r requirements.txt
+#    (the SongRec comparison engine needs Python 3.14+, so create the venv with
+#     python3.14 if you want to use it -- see docs/songrec.md)
 
 # 3. config
 cp .env.example .env
@@ -65,8 +67,14 @@ launchctl unload ~/Library/LaunchAgents/com.wxdu.stream-sleuth.plist
 ## Config
 
 All via environment (see `.env.example`): stream URL, API URL, shared secret,
-poll interval, capture length. The tool posts a track only when it _changes_, so
-the DB stays a clean log of distinct songs rather than a duplicate every cycle.
+poll interval, capture length, recognizer engine. The tool posts a track only
+when it _changes_, so the DB stays a clean log of distinct songs rather than a
+duplicate every cycle.
+
+`WXDU_RECOGNIZER` selects `shazamio` (default), `songrec`, or `both`. The `both`
+mode runs the two engines sequentially on the same capture and tags each row with
+a `source`; the database/API changes and comparison queries are in
+[`docs/songrec.md`](docs/songrec.md).
 
 ## Notes
 
