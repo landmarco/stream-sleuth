@@ -21,7 +21,7 @@ Config is via environment variables (see .env.example / the launchd plist):
                                              incl. same-song hits and repeat misses)
   WXDU_RECOGNIZER    shazamio | songrec | both (default: shazamio)
   WXDU_SONGREC_CMD   songrec command to run (default:
-                     "songrec audio-file-to-recognized-song")
+                     "songrec-audio-file-to-recognized-song")
   WXDU_BOTH_DELAY    seconds between engines in "both" mode (default: 2)
 
 Capture length adapts: it starts speedy (WXDU_CAPTURE_FAST). Any hit -- a new
@@ -60,7 +60,9 @@ CAPTURE_SLOW = int(os.environ.get("WXDU_CAPTURE_SLOW", "12"))
 # misses -- so you can watch it tick. Off by default to keep the log quiet.
 VERBOSE      = os.environ.get("WXDU_VERBOSE", "").lower() in ("1", "true", "yes")
 RECOGNIZER   = os.environ.get("WXDU_RECOGNIZER", "shazamio").strip().lower()
-SONGREC_CMD  = os.environ.get("WXDU_SONGREC_CMD", "songrec audio-file-to-recognized-song")
+SONGREC_CMD  = os.environ.get(
+    "WXDU_SONGREC_CMD", "songrec-audio-file-to-recognized-song"
+)
 BOTH_DELAY   = float(os.environ.get("WXDU_BOTH_DELAY", "2"))
 
 
@@ -105,9 +107,13 @@ def parse(out):
 def run_songrec(path):
     """Run the songrec CLI on `path` and return its raw Shazam JSON response.
 
-    SongRec's `audio-file-to-recognized-song` subcommand prints the same JSON
-    shape as shazamio, so parse() handles both. A no-match run often exits
-    non-zero with empty stdout; treat that as no match, not an error.
+    SongRec's file-recognition entry point prints the same JSON shape as
+    shazamio, so parse() handles both. A no-match run often exits non-zero with
+    empty stdout; treat that as no match, not an error.
+
+    If WXDU_SONGREC_CMD contains the literal {path}, the audio path is
+    substituted there instead of being appended -- handy for wrapper commands
+    that need the file in a specific position.
     """
     parts = shlex.split(SONGREC_CMD)
     if not parts:

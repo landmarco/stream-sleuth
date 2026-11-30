@@ -19,46 +19,50 @@ its own row when it sees a song it hasn't posted yet. The row carries a
 
 ## Install SongRec (macOS)
 
-SongRec is a Rust application. There is no Homebrew formula and no macOS binary
-in the upstream releases, so build it once:
+Use the **Python version** of SongRec. It is the only one that is straightforward
+on macOS: pure Python, command-line only, no GUI libraries. It needs Python 3.14+
+and a few pip packages; its file-recognition path imports only pydub, numpy and
+requests, so it needs no PortAudio and no GUI toolkit.
 
 ```bash
-# Rust toolchain (skip if you already have cargo)
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-source "$HOME/.cargo/env"
+# Homebrew Python 3.14 (skip if you already have python3.14)
+brew install python@3.14
 
-git clone https://github.com/marin-m/SongRec.git
-cd SongRec
-cargo build --release
-sudo cp target/release/songrec /usr/local/bin/
-songrec --version
-```
-
-The Rust build currently needs Rust 1.92 or newer. If that is a problem on the
-iMac, use the Python version instead (it needs Python 3.14+):
-
-```bash
+git clone https://github.com/marin-m/SongRec.git ~/SongRec
 python3.14 -m venv ~/songrec-venv
-~/songrec-venv/bin/pip install ./SongRec/python-version
-# script name is different:
+~/songrec-venv/bin/pip install ~/SongRec/python-version
+
+# sanity check the command exists
 ~/songrec-venv/bin/songrec-audio-file-to-recognized-song --help
 ```
 
-Then point `WXDU_SONGREC_CMD` at whichever command you installed. The default is
-the Rust CLI:
+Use a dedicated venv so SongRec's `numpy` requirement cannot disturb the
+recognizer's own venv.
+
+> The Rust build is the upstream primary implementation, but macOS is not
+officially supported and even a CLI-only build needs glib, libsoup3 and gettext
+from Homebrew (plus GTK4/libadwaita/blueprint-compiler and possibly XQuartz for
+the GUI). Not worth it for a comparison tool. The Python version is the same
+Shazam protocol and fingerprinting, just slower per call — irrelevant here
+because we send one 6-12 second clip every 23 seconds.
+
+## Point the recognizer at it
+
+The command name differs from the Rust binary's: the Python package installs
+`songrec-audio-file-to-recognized-song`, not `songrec audio-file-to-recognized-song`.
+That is upstream's packaging choice, not a second code path — the recognizer just
+runs whatever `WXDU_SONGREC_CMD` says.
+
+Because the script lives in a venv, give its absolute path:
 
 ```bash
-WXDU_SONGREC_CMD="songrec audio-file-to-recognized-song"
-# Python version:
-# WXDU_SONGREC_CMD="/Users/<you>/songrec-venv/bin/songrec-audio-file-to-recognized-song"
-# Flatpak on Linux:
-# WXDU_SONGREC_CMD="flatpak run --file-forwarding re.fossplant.songrec audio-file-to-recognized-song @@ {path} @@"
+WXDU_SONGREC_CMD="/Users/<you>/songrec-venv/bin/songrec-audio-file-to-recognized-song"
 ```
 
 Test it by hand on a short clip before switching the service:
 
 ```bash
-songrec audio-file-to-recognized-song /path/to/clip.wav
+~/songrec-venv/bin/songrec-audio-file-to-recognized-song /path/to/clip.wav
 ```
 
 It prints the raw Shazam JSON on stdout. A no-match run usually prints nothing
@@ -70,9 +74,13 @@ Add these to `.env` (or the launchd plist):
 
 ```bash
 WXDU_RECOGNIZER=both
-WXDU_SONGREC_CMD="songrec audio-file-to-recognized-song"
+WXDU_SONGREC_CMD="/Users/<you>/songrec-venv/bin/songrec-audio-file-to-recognized-song"
 WXDU_BOTH_DELAY=2
 ```
+
+If you run the service under launchd, `.env` is only read by `run.sh`; the plist
+runs `recognizer.py` directly. Put these keys in the plist's
+`EnvironmentVariables` dict instead.
 
 `WXDU_BOTH_DELAY` is the pause between the shazamio and SongRec calls. It exists
 so the same audio doesn't hit Shazam's servers back-to-back. Two seconds is

@@ -35,7 +35,7 @@ SHAZAM_RESPONSE = {
 @pytest.fixture(autouse=True)
 def fixed_songrec_cmd(monkeypatch):
     monkeypatch.setattr(
-        recognizer, "SONGREC_CMD", "songrec audio-file-to-recognized-song"
+        recognizer, "SONGREC_CMD", "songrec-audio-file-to-recognized-song"
     )
 
 
