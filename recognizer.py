@@ -250,7 +250,14 @@ def post(track, source="shazamio"):
 
 
 async def _recognize(path):
-    return await Shazam().recognize(path)
+    # Close the client each cycle: it owns an aiohttp session and pooled
+    # connections, which otherwise leak and log "Unclosed client session"
+    # warnings on every run.
+    shazam = Shazam()
+    try:
+        return await shazam.recognize(path)
+    finally:
+        await shazam.close()
 
 
 def identify_once(seconds, engine=RECOGNIZER):

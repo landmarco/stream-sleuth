@@ -5,6 +5,7 @@ subprocess are patched. The integration path (real audio, real servers) is
 exercised by running the recognizer by hand.
 """
 
+import asyncio
 import json
 from subprocess import CompletedProcess
 from unittest.mock import AsyncMock, patch
@@ -204,6 +205,44 @@ def test_run_songrec_reports_broken_shebang(songrec_found, monkeypatch):
     monkeypatch.setattr(recognizer.subprocess, "run", broken)
     with pytest.raises(RuntimeError, match="shebang interpreter"):
         recognizer.run_songrec("/tmp/clip.wav")
+
+
+def test_recognize_closes_the_client():
+    """The client owns an aiohttp session; it must be closed each cycle."""
+
+    class FakeShazam:
+        def __init__(self):
+            self.closed = False
+
+        async def recognize(self, path):
+            return SHAZAM_RESPONSE
+
+        async def close(self):
+            self.closed = True
+
+    fake = FakeShazam()
+    with patch.object(recognizer, "Shazam", return_value=fake):
+        result = asyncio.run(recognizer._recognize("clip.wav"))
+    assert result == SHAZAM_RESPONSE
+    assert fake.closed
+
+
+def test_recognize_closes_the_client_on_error():
+    class FakeShazam:
+        def __init__(self):
+            self.closed = False
+
+        async def recognize(self, path):
+            raise RuntimeError("boom")
+
+        async def close(self):
+            self.closed = True
+
+    fake = FakeShazam()
+    with patch.object(recognizer, "Shazam", return_value=fake):
+        with pytest.raises(RuntimeError, match="boom"):
+            asyncio.run(recognizer._recognize("clip.wav"))
+    assert fake.closed
 
 
 def test_identify_once_shazamio_only():
