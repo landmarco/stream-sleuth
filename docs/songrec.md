@@ -6,11 +6,11 @@ clients talk to Shazam's servers, but they fingerprint audio differently.
 
 Three modes, set by `WXDU_RECOGNIZER`:
 
-| value      | behaviour                                                              |
-| ---------- | ---------------------------------------------------------------------- |
-| `shazamio` | current behaviour; shazamio only (default)                              |
-| `songrec`  | SongRec only                                                            |
-| `both`     | shazamio then SongRec on the same capture, `WXDU_BOTH_DELAY`s apart      |
+| value      | behaviour                                                           |
+| ---------- | ------------------------------------------------------------------- |
+| `shazamio` | current behaviour; shazamio only (default)                          |
+| `songrec`  | SongRec only                                                        |
+| `both`     | shazamio then SongRec on the same capture, `WXDU_BOTH_DELAY`s apart |
 
 In `both` mode the two runs are sequential, not concurrent, so Shazam's servers
 see the same gentle cadence as before (just twice per cycle). Each engine posts
@@ -86,7 +86,9 @@ rate limit (30 posts/minute per IP); two posts per song change is well under it.
 ## Database changes
 
 The table is `plmanager.shazamplaying`. Add one column and one index. Run this
-once on the MySQL server as an admin user:
+once on the MySQL server as an admin user. **Do this before deploying the API
+change or switching the recognizer to `both`** — the API's INSERT names the
+`source` column, so it fails against an unmigrated table.
 
 ```sql
 ALTER TABLE plmanager.shazamplaying
@@ -103,7 +105,8 @@ Why this shape:
 - The index makes "how many hits did each engine get this week" cheap. The table
   is small (roughly 300 rows/day), so this is optional but harmless.
 
-For a fresh install, update `wxdnew/api/shazam_table.sql` to include the column:
+For a fresh install, `wxdnew/api/shazam_table.sql` already includes the column
+(the ALTER above is in that file as a commented migration section):
 
 ```sql
 CREATE TABLE IF NOT EXISTS plmanager.shazamplaying (
@@ -125,37 +128,39 @@ on the table, and `source` is just another column in those statements.
 
 ## API changes (`wxdnew/api`)
 
-The recognizer sends `source` in the POST body. The API needs to read it and
-write it. Three edits in `api/routes/shazam.js`:
+Done. `api/routes/shazam.js` now:
 
-1. Include `source` in the read column list:
+- includes `source` in `COLUMNS`, so both read endpoints return it;
+- validates `source` against the closed set `shazamio` / `songrec` and writes it
+  in the INSERT. A missing `source` defaults to `shazamio` (so an older
+  recognizer keeps working); a present-but-unknown value is rejected with `400`
+  rather than silently stored.
 
-```javascript
-const COLUMNS = 'id, created, artist, song, album, label, source';
-```
-
-2. Validate and insert `source` in the POST handler:
-
-```javascript
-const allowedSources = new Set(['shazamio', 'songrec']);
-const source = allowedSources.has(req.body.source) ? req.body.source : 'shazamio';
-
-const pool = getShazamPool();
-await pool.query(
-  'INSERT INTO shazamplaying (artist, song, album, label, source) VALUES (?, ?, ?, ?, ?)',
-  [artist, song, album, label, source]
-);
-```
-
-3. Update the API's `README.md` example response to show `source`. The GET
-   endpoints already return "every column", so they pick up the new field as soon
-   as `COLUMNS` changes. The response shape gains one key; no endpoint paths or
-   query parameters change.
+`api/README.md` and `api/shazam_table.sql` were updated to match. The response
+shape gains one key; no endpoint paths or query parameters change.
 
 Backward compatibility: an old recognizer that omits `source` still works and
 gets `'shazamio'`. An old API that ignores `source` still stores both engines'
 rows, but without the source label; the comparison queries below would then be
 unable to tell them apart. Apply the API change before switching to `both`.
+
+## Adrenalin (`adrenalin/plmanager/playlist`)
+
+Done. The DJ's playlist entry page still shows the 5 most recent captures, but
+now merges the per-engine rows so one song appears once:
+
+- `service/identify/index.php` scans the newest 60 rows (not 5) and passes them
+  to `service/identify/merge.php`, which collapses **adjacent** rows for the same
+  artist/song within 300 seconds into one capture and unions their sources.
+  Only adjacent rows merge, so a genuine repeat play ("song A, song B, song A")
+  still shows twice. Old rows with no `source` are treated as `shazamio`.
+- The JSON gains a `source` field: `shazamio`, `songrec`, or `both` when the two
+  engines agreed. `both` is derived here and never written to the database.
+- `user/identify.js` renders a small badge on each button with that label.
+- `css/rlnowplaying.css` styles the badge.
+
+If the table has not been migrated yet, the identify query fails and the DJ sees
+an empty list — migrate first.
 
 ## Comparing accuracy
 
@@ -169,21 +174,52 @@ GROUP BY day, source
 ORDER BY day DESC, source;
 ```
 
-Songs only one engine found (during the comparison window):
+Songs only one engine found (during the comparison window). Group by song, not
+by source — grouping by source would make every group trivially single-source:
 
 ```sql
-SELECT artist, song, source, MIN(created) AS first_seen
+SELECT artist, song, MIN(source) AS source, MIN(created) AS first_seen
 FROM plmanager.shazamplaying
 WHERE created >= NOW() - INTERVAL 7 DAY
-GROUP BY artist, song, source
+GROUP BY artist, song
 HAVING COUNT(DISTINCT source) = 1
 ORDER BY first_seen DESC;
 ```
 
-Caveat: the recognizer posts only when a source sees a *new* song. A miss leaves
+How often the two engines agreed, as a percentage of distinct songs:
+
+```sql
+SELECT
+  COUNT(*) AS songs,
+  SUM(engines > 1) AS found_by_both,
+  ROUND(100 * SUM(engines > 1) / COUNT(*), 1) AS pct_both
+FROM (
+  SELECT artist, song, COUNT(DISTINCT source) AS engines
+  FROM plmanager.shazamplaying
+  WHERE created >= NOW() - INTERVAL 7 DAY
+  GROUP BY artist, song
+) AS per_song;
+```
+
+Caveat: the recognizer posts only when a source sees a _new_ song. A miss leaves
 no row. To measure misses you need to know what was actually on air; use the
 playlist log or the DJ's show log as ground truth and join on time. The queries
 above measure "what each engine reported", not "what it missed".
+
+## Deploy order
+
+The order matters, because each step starts naming the `source` column:
+
+1. **MySQL** — run the `ALTER` (or the `CREATE TABLE` on a fresh install).
+2. **API** (`wxdnew/api`) — deploy the `shazam.js` change and restart it.
+3. **Adrenalin** — deploy the identify endpoint, `merge.php`, `identify.js` and
+   the CSS. The old recognizer keeps working throughout; its rows just get
+   `source='shazamio'`.
+4. **stream-sleuth** — deploy the recognizer, then set `WXDU_RECOGNIZER=both`
+   (or `songrec`) and restart the service.
+
+Steps 1-3 are invisible to DJs until step 4: with only shazamio posting, the
+merge sees one row per song and every badge reads `shazamio`.
 
 ## Rollback
 
